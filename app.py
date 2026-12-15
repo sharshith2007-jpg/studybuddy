@@ -4,31 +4,112 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+from prompts import build_system_prompt, explain_concept, quiz_me
+
 load_dotenv()
 
-
-def build_system_instruction(subject: str | None = None) -> str:
-    base = "You are a helpful, clear, and encouraging study assistant for a college student."
-    if subject:
-        return f"{base} Focus specifically on {subject} and keep explanations aligned with {subject} concepts."
-    return base
+MAX_HISTORY_MESSAGES = 10
 
 
-def ask_llm(prompt: str, client: genai.Client, system_instruction: str) -> str:
-    try:
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-            ),
+class Conversation:
+    def __init__(self, system_prompt: str, max_history: int = MAX_HISTORY_MESSAGES) -> None:
+        self.system_prompt = system_prompt
+        self.max_history = max_history
+        # Index 0 holds the system message; subsequent items are user/assistant turns
+        self.messages: list[dict[str, str]] = [
+            {"role": "system", "content": system_prompt}
+        ]
+
+    def add_message(self, role: str, content: str) -> None:
+        if role == "system":
+            self.system_prompt = content
+            self.messages[0] = {"role": "system", "content": content}
+            return
+
+        self.messages.append({"role": role, "content": content})
+        self._trim()
+
+    def _trim(self) -> None:
+        system_msg = self.messages[0]
+        turns = self.messages[1:]
+        if len(turns) > self.max_history:
+            turns = turns[-self.max_history :]
+        self.messages = [system_msg, *turns]
+
+    def get_messages(self) -> list[dict[str, str]]:
+        return list(self.messages)
+
+    def clear_turns(self) -> None:
+        self.messages = [{"role": "system", "content": self.system_prompt}]
+
+
+def _to_sdk_contents(messages: list[dict[str, str]]) -> list[types.Content]:
+    contents: list[types.Content] = []
+    for msg in messages:
+        role = msg["role"]
+        if role == "system":
+            continue
+        sdk_role = "model" if role == "assistant" else "user"
+        contents.append(
+            types.Content(
+                role=sdk_role,
+                parts=[types.Part.from_text(text=msg["content"])],
+            )
         )
-        return response.text or "No text response returned."
-    except Exception as exc:
-        return (
-            "Could not complete the request. Check your GEMINI_API_KEY in .env "
-            f"and your internet connection. Details: {exc}"
-        )
+    return contents
+
+
+def ask_llm(messages: list[dict[str, str]], client: genai.Client) -> str:
+    system_instruction = ""
+    if messages and messages[0]["role"] == "system":
+        system_instruction = messages[0]["content"]
+
+    formatted_contents = _to_sdk_contents(messages)
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+    last_exc: Exception | None = None
+
+    for model_name in models_to_try:
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=formatted_contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                    ),
+                )
+                return response.text or "No text response returned."
+            except Exception as exc:
+                last_exc = exc
+                if "503" in str(exc) and attempt == 0:
+                    time.sleep(2)
+                    continue
+                break
+
+    return (
+        "Could not complete the request. Check your GEMINI_API_KEY in .env "
+        f"and your internet connection. Details: {last_exc}"
+    )
+
+
+def parse_user_command(raw_input: str, subject: str | None) -> str:
+    lowered = raw_input.lower()
+
+    if lowered.startswith("/explain "):
+        topic = raw_input[9:].strip()
+        if topic:
+            return explain_concept(topic=topic, subject=subject)
+
+    if lowered.startswith("/quiz "):
+        rest = raw_input[6:].strip()
+        parts = rest.rsplit(" ", 1)
+        if len(parts) == 2 and parts[1].isdigit():
+            topic, count = parts[0].strip(), max(1, min(10, int(parts[1])))
+            return quiz_me(topic=topic, num_questions=count, subject=subject)
+        if rest:
+            return quiz_me(topic=rest, num_questions=3, subject=subject)
+
+    return raw_input
 
 
 def main() -> None:
@@ -39,21 +120,45 @@ def main() -> None:
 
     client = genai.Client(api_key=api_key)
 
-    subject = input("Optional subject (e.g., DBMS, Python) or press Enter for general: ").strip()
-    system_instruction = build_system_instruction(subject if subject else None)
+    subject_input = input("Optional subject (e.g., DBMS, Python) or press Enter for general: ").strip()
+    subject = subject_input if subject_input else None
 
-    print("\nStudyBuddy ready! Ask a study question, or type 'quit' to exit.\n")
+    system_prompt = build_system_prompt(subject)
+    conversation = Conversation(system_prompt=system_prompt, max_history=MAX_HISTORY_MESSAGES)
+
+    print("\nStudyBuddy (Week 2) ready!")
+    print("Commands: /explain <topic>, /quiz <topic> [num], /history, /clear, or type 'quit' to exit.\n")
 
     while True:
-        question = input("You: ").strip()
-        if not question:
+        raw_input = input("You: ").strip()
+        if not raw_input:
             continue
-        if question.lower() == "quit":
+
+        lowered = raw_input.lower()
+        if lowered == "quit":
             print("Goodbye! Good luck with your studies.")
             break
 
-        answer = ask_llm(question, client, system_instruction)
-        print(f"\nStudyBuddy:\n{answer}\n")
+        if lowered == "/clear":
+            conversation.clear_turns()
+            print("\nConversation history cleared (system prompt kept).\n")
+            continue
+
+        if lowered == "/history":
+            print(f"\nStored messages ({len(conversation.messages)} total, max {MAX_HISTORY_MESSAGES} turns):")
+            for idx, item in enumerate(conversation.messages):
+                preview = item["content"].replace("\n", " ")[:90]
+                print(f"  [{idx}] {item['role']}: {preview}")
+            print()
+            continue
+
+        prompt_to_send = parse_user_command(raw_input, subject)
+        conversation.add_message("user", prompt_to_send)
+
+        reply = ask_llm(conversation.get_messages(), client)
+        conversation.add_message("assistant", reply)
+
+        print(f"\nStudyBuddy:\n{reply}\n")
         time.sleep(1)
 
 
