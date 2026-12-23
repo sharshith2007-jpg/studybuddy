@@ -1,0 +1,3 @@
+﻿Binary search finds a target in a sorted array in O(log n) time.
+A hash table provides average O(1) lookup using a hash function and bucket resolution.
+BFS explores graphs level by level using a queue, while DFS uses recursion or a stack.

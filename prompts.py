@@ -38,3 +38,21 @@ def simplify_last_topic(topic: str | None = None) -> str:
     if topic:
         return f"Explain '{topic}' more simply, using everyday intuition and minimal jargon."
     return "Explain your previous answer more simply, using everyday intuition and minimal jargon."
+
+
+def build_rag_prompt(question: str, retrieved_chunks: list[dict]) -> str:
+    if not retrieved_chunks:
+        context_block = "(No matching notes found.)"
+    else:
+        context_block = "\n\n".join(
+            f"[{i}. {c['source']} #chunk{c['chunk_index']} | score={c['score']:.3f}]\n{c['text']}"
+            for i, c in enumerate(retrieved_chunks, start=1)
+        )
+
+    return (
+        "Answer the question using ONLY the study notes below.\n"
+        "If the answer is not in the notes, reply exactly: Not covered in my notes.\n"
+        "Mention the source filename(s) in your answer.\n\n"
+        f"Notes:\n{context_block}\n\n"
+        f"Question: {question}"
+    )

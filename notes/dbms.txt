@@ -1,0 +1,4 @@
+﻿Normalization in DBMS organizes tables to reduce redundancy and anomalies.
+1NF requires atomic columns and no repeating groups.
+2NF removes partial dependencies on a composite candidate key.
+3NF removes transitive dependencies so non-key attributes depend only on the primary key.
